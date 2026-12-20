@@ -38,7 +38,7 @@ body:hover #bar,#bar.on{opacity:1}
 <video id="v" crossorigin="anonymous" playsinline webkit-playsinline muted loop preload="metadata"></video>
 <script>
 (function(){
-const CLIPS={seixal:{src:"seixal360.mp4",poster:"seixal360_poster.jpg"}};
+const CLIPS={seixal:{src:"seixal360.mp4",poster:"seixal360_poster.jpg"},toronto:{src:"toronto360.mp4",poster:"toronto360_poster.jpg"}};
 const q=new URLSearchParams(location.search),clip=CLIPS[q.get("v")]||CLIPS.seixal;
 const v=document.getElementById("v"),cv=document.getElementById("c"),poster=document.getElementById("poster"),hint=document.getElementById("hint"),err=document.getElementById("err");
 v.src=clip.src;poster.style.backgroundImage="url("+clip.poster+")";
