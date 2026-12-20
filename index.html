@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>DJBVideo 360 Player</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:100%;height:100%;background:#000;overflow:hidden;font-family:Jost,system-ui,-apple-system,sans-serif;color:#fff;-webkit-user-select:none;user-select:none}
+#c{position:absolute;inset:0;width:100%;height:100%;display:block;cursor:grab;touch-action:none}
+#c.drag{cursor:grabbing}
+#poster{position:absolute;inset:0;background:#000 center/cover no-repeat;display:grid;place-items:center;cursor:pointer;transition:opacity .5s}
+#poster.hide{opacity:0;pointer-events:none}
+#poster span{border:1px solid rgba(255,255,255,.85);background:rgba(0,0,0,.35);padding:14px 26px 14px 30px;font-size:11px;letter-spacing:.38em;text-transform:uppercase}
+#hint{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);pointer-events:none;font-size:11px;letter-spacing:.32em;text-transform:uppercase;background:rgba(0,0,0,.45);padding:12px 20px;transition:opacity .8s;opacity:0}
+#hint.on{opacity:1}
+#bar{position:absolute;left:0;right:0;bottom:0;display:flex;align-items:center;gap:6px;padding:10px 12px;background:linear-gradient(to top,rgba(0,0,0,.7),rgba(0,0,0,0));opacity:0;transition:opacity .4s}
+body:hover #bar,#bar.on{opacity:1}
+#bar button{background:none;border:1px solid rgba(255,255,255,.45);color:#fff;font:400 10px Jost,system-ui,sans-serif;letter-spacing:.22em;text-transform:uppercase;padding:8px 12px;cursor:pointer}
+#bar button:hover{border-color:#fff}
+#prog{flex:1;height:3px;background:rgba(255,255,255,.25);cursor:pointer;margin:0 8px}
+#prog i{display:block;height:100%;width:0;background:#fff}
+#err{position:absolute;inset:0;display:none;place-items:center;text-align:center;padding:20px;font-size:13px;line-height:1.6;background:#000}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="poster"><span>Play 360°</span></div>
+<div id="hint">Drag to look around</div>
+<div id="bar">
+ <button id="pp">Pause</button>
+ <div id="prog"><i id="pi"></i></div>
+ <button id="gy" style="display:none">Tilt</button>
+ <button id="rs">Reset</button>
+ <button id="fs">Full screen</button>
+</div>
+<div id="err"></div>
+<video id="v" crossorigin="anonymous" playsinline webkit-playsinline muted loop preload="metadata"></video>
+<script>
+(function(){
+const CLIPS={seixal:{src:"seixal360.mp4",poster:"seixal360_poster.jpg"}};
+const q=new URLSearchParams(location.search),clip=CLIPS[q.get("v")]||CLIPS.seixal;
+const v=document.getElementById("v"),cv=document.getElementById("c"),poster=document.getElementById("poster"),hint=document.getElementById("hint"),err=document.getElementById("err");
+v.src=clip.src;poster.style.backgroundImage="url("+clip.poster+")";
+const gl=cv.getContext("webgl",{antialias:false,alpha:false})||cv.getContext("experimental-webgl");
+if(!gl){err.style.display="grid";err.textContent="This browser can't show 360 video (WebGL is off).";return}
+const vs="attribute vec3 p;attribute vec2 t;uniform mat4 m;varying vec2 u;void main(){u=t;gl_Position=m*vec4(p,1.);}";
+const fs="precision mediump float;varying vec2 u;uniform sampler2D s;void main(){gl_FragColor=texture2D(s,u);}";
+function sh(type,src){const s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);return s}
+const pr=gl.createProgram();gl.attachShader(pr,sh(gl.VERTEX_SHADER,vs));gl.attachShader(pr,sh(gl.FRAGMENT_SHADER,fs));gl.linkProgram(pr);gl.useProgram(pr);
+// sphere, viewed from inside
+const LAT=48,LON=96,P=[],T=[],I=[];
+for(let a=0;a<=LAT;a++){const th=a*Math.PI/LAT,st=Math.sin(th),ct=Math.cos(th);
+ for(let b=0;b<=LON;b++){const ph=b*2*Math.PI/LON;P.push(-Math.sin(ph)*st,ct,Math.cos(ph)*st);T.push(b/LON,a/LAT)}}
+for(let a=0;a<LAT;a++)for(let b=0;b<LON;b++){const i=a*(LON+1)+b,j=i+LON+1;I.push(i,j,i+1,j,j+1,i+1)}
+function buf(data,type,attr,n){const bf=gl.createBuffer();gl.bindBuffer(type,bf);gl.bufferData(type,data,gl.STATIC_DRAW);if(attr){const l=gl.getAttribLocation(pr,attr);gl.enableVertexAttribArray(l);gl.vertexAttribPointer(l,n,gl.FLOAT,false,0,0)}}
+buf(new Float32Array(P),gl.ARRAY_BUFFER,"p",3);buf(new Float32Array(T),gl.ARRAY_BUFFER,"t",2);
+const big=I.length>65535,ext=gl.getExtension("OES_element_index_uint");
+buf(big&&ext?new Uint32Array(I):new Uint16Array(I),gl.ELEMENT_ARRAY_BUFFER);const itype=big&&ext?gl.UNSIGNED_INT:gl.UNSIGNED_SHORT;
+const tex=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,tex);
+[gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T].forEach(k=>gl.texParameteri(gl.TEXTURE_2D,k,gl.CLAMP_TO_EDGE));
+gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array([0,0,0,255]));
+const mloc=gl.getUniformLocation(pr,"m");
+let yaw=0,pitch=0,fov=75,vy=0,vp=0,gyro=null,ready=false;
+function mat(){const w=cv.width,h=cv.height,f=1/Math.tan(fov*Math.PI/360),n=.1,fr=10,asp=w/h;
+ const Pm=[f/asp,0,0,0,0,f,0,0,0,0,(fr+n)/(n-fr),-1,0,0,2*fr*n/(n-fr),0];
+ const cy=Math.cos(yaw),sy=Math.sin(yaw),cp=Math.cos(pitch),sp=Math.sin(pitch);
+ // view = Rx(pitch)*Ry(yaw)
+ const V=[cy,sp*sy,-cp*sy,0, 0,cp,sp,0, sy,-sp*cy,cp*cy,0, 0,0,0,1];
+ const o=new Array(16);for(let c=0;c<4;c++)for(let r=0;r<4;r++){let s=0;for(let k=0;k<4;k++)s+=Pm[k*4+r]*V[c*4+k];o[c*4+r]=s}return o}
+function resize(){const d=Math.min(window.devicePixelRatio||1,2),w=cv.clientWidth*d|0,h=cv.clientHeight*d|0;if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h}gl.viewport(0,0,cv.width,cv.height)}
+function frame(){resize();
+ if(!drag){yaw+=vy;pitch+=vp;vy*=.92;vp*=.92}
+ pitch=Math.max(-1.5,Math.min(1.5,pitch));
+ if(ready&&v.readyState>=2){try{gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,v)}catch(e){fail("The video host is blocking 360 playback (CORS).");return}}
+ gl.uniformMatrix4fv(mloc,false,mat());gl.drawElements(gl.TRIANGLES,I.length,itype,0);
+ if(v.duration)document.getElementById("pi").style.width=(v.currentTime/v.duration*100)+"%";
+ requestAnimationFrame(frame)}
+function fail(t){err.style.display="grid";err.textContent=t}
+// input
+let drag=false,lx=0,ly=0,pts=new Map(),pd=0;
+cv.addEventListener("pointerdown",e=>{cv.setPointerCapture(e.pointerId);pts.set(e.pointerId,[e.clientX,e.clientY]);drag=true;cv.classList.add("drag");lx=e.clientX;ly=e.clientY;vy=vp=0;hint.classList.remove("on")});
+cv.addEventListener("pointermove",e=>{if(!pts.has(e.pointerId))return;pts.set(e.pointerId,[e.clientX,e.clientY]);
+ if(pts.size===2){const [a,b]=[...pts.values()],d=Math.hypot(a[0]-b[0],a[1]-b[1]);if(pd)fov=Math.max(35,Math.min(100,fov*pd/d));pd=d;return}
+ const k=fov/cv.clientHeight*Math.PI/180,dx=e.clientX-lx,dy=e.clientY-ly;yaw-=dx*k;pitch-=dy*k;vy=-dx*k;vp=-dy*k;lx=e.clientX;ly=e.clientY});
+function up(e){pts.delete(e.pointerId);pd=0;if(!pts.size){drag=false;cv.classList.remove("drag")}}
+cv.addEventListener("pointerup",up);cv.addEventListener("pointercancel",up);
+cv.addEventListener("wheel",e=>{e.preventDefault();fov=Math.max(35,Math.min(100,fov+e.deltaY*.04))},{passive:false});
+document.addEventListener("keydown",e=>{const s=.06;if(e.key==="ArrowLeft")yaw+=s;if(e.key==="ArrowRight")yaw-=s;if(e.key==="ArrowUp")pitch-=s;if(e.key==="ArrowDown")pitch+=s;if(e.key===" "){e.preventDefault();toggle()}});
+// controls
+const pp=document.getElementById("pp");
+function toggle(){if(v.paused){v.play();pp.textContent="Pause"}else{v.pause();pp.textContent="Play"}}
+pp.onclick=toggle;
+document.getElementById("rs").onclick=()=>{yaw=0;pitch=0;fov=75};
+document.getElementById("prog").onclick=e=>{const r=e.currentTarget.getBoundingClientRect();if(v.duration)v.currentTime=(e.clientX-r.left)/r.width*v.duration};
+document.getElementById("fs").onclick=()=>{const d=document,el=d.documentElement;if(d.fullscreenElement||d.webkitFullscreenElement){(d.exitFullscreen||d.webkitExitFullscreen).call(d)}else{const f=el.requestFullscreen||el.webkitRequestFullscreen;if(f)f.call(el)}};
+// device tilt (phones)
+const gy=document.getElementById("gy");
+if(window.DeviceOrientationEvent&&/Mobi|Android|iPhone|iPad/i.test(navigator.userAgent)){gy.style.display="";
+ gy.onclick=async()=>{if(gyro){window.removeEventListener("deviceorientation",gyro);gyro=null;gy.textContent="Tilt";return}
+  try{if(typeof DeviceOrientationEvent.requestPermission==="function"&&await DeviceOrientationEvent.requestPermission()!=="granted")return}catch(e){return}
+  let a0=null;gyro=e=>{if(e.alpha==null)return;if(a0==null)a0=e.alpha+yaw*180/Math.PI;yaw=-(e.alpha-a0)*Math.PI/180;pitch=Math.max(-1.5,Math.min(1.5,-(e.beta-90)*Math.PI/180))};
+  window.addEventListener("deviceorientation",gyro);gy.textContent="Tilt off"}}
+// start
+function start(){poster.classList.add("hide");ready=true;v.play().then(()=>{document.getElementById("bar").classList.add("on");hint.classList.add("on");setTimeout(()=>hint.classList.remove("on"),3500)}).catch(()=>{pp.textContent="Play"})}
+poster.onclick=start;
+v.addEventListener("error",()=>fail("The 360 video couldn't load."));
+if(q.get("autoplay")==="1")start();
+requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
